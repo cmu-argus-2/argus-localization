@@ -111,6 +111,19 @@ Pass: Libya (31.5° N, 13.5° E) north over Tunisia, Sicily, Sardinia/Corsica an
 - **Simplifications:** Earth rotation is GMST only; body frame = camera frame, pointing at nadir (the plan; the real camera may end up partly sideways); focal length fixed at the config value (fx 3548; camera spec not final); no drag.
 - **Not yet tested:** the planned operation, ~2 photos per pass combined over several passes.
 
+**OD runtime** (real pass above: 790 tie points, 330 s arc; `od/time_od.py`, solve only)
+
+| | Time |
+|---|---|
+| Mac (Apple M4), CPU | **49 s** (48–51 s, 2 runs), same 1.40 km |
+| … building the problem (CasADi, Python) | ~20 s |
+| … IPOPT solve, 89 iterations | 29 s, of which 23 s is the exact Hessian |
+| Jetson | not yet measured (bundle ready: solver, inputs, ARM casadi 3.8.2 wheel) |
+
+- CasADi/IPOPT runs on the CPU only; there is no GPU path.
+- Approximate Hessian (`hessian_approximation: limited-memory`): no convergence in 1,000 iterations. Rejected.
+- OD runs once per pass on buffered data, so its time is not on a real-time path; its energy on the Jetson is still to measure.
+
 ### Real two-frame pairs (astronaut photos)
 
 38 real same-pass photo pairs (12–147 s apart, times from NASA's photo pages); both photos localized on 8 of 38. These photos are oblique, so the main plan uses Argus-like nadir frames instead. Details: `two_frame/README.md`.
@@ -324,6 +337,7 @@ python3 visualize_trace.py --trace walkthrough/pipeline_walkthrough/data --out w
 | `od/simulate_pass.py` | Mac | simulated Argus pass → tie points (simulated, or real with `--tie-points-from`) → FSW-Payload Python OD, compared with truth; `--poses-only` writes frame poses |
 | `od/render_pass.py` | workstation | renders a pass's frames from the Landsat GeoTIFFs as a test set |
 | `od/check_tie_points.py` | Mac | per-tie-point error of a rendered pass against the true poses |
+| `od/time_od.py` | Mac, Jetson | times only the OD solve on a run folder's input files and scores it against `truth.csv` |
 | `compare_topk.py` | Jetson | compares runs side by side (`--ks` or `--tags`) |
 | `simulate_stop.py` | any | replays stop-rule thresholds on a `--log-tiles` result |
 | `profile_full.py` | Jetson | time, CPU, GPU, memory and disk cost of every step (run with `tegrastats` for power) |
@@ -353,7 +367,7 @@ python3 visualize_trace.py --trace walkthrough/pipeline_walkthrough/data --out w
 
 ## Next steps
 
-1. **OD as planned:** ~2 photos per pass, combined over several passes.
+1. **OD as planned:** ~2 photos per pass, combined over several passes. Time OD on the Jetson (`od/time_od.py` + `tegrastats`).
 2. **Reject wrong fixes:** 3 of 108 astronaut-photo fixes are more than 50 km off; none on Argus-like frames.
 3. **Coordinate error for OD:** error models for OD weighting are in progress (`od/make_dataset.py` on master).
 4. **Speed, if needed:** see *What would make it faster*.
