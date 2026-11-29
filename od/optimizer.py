@@ -27,6 +27,10 @@ Ported from cmu-argus-2/FSW-Payload python_od/optimizer.py @ 4a72819 (2026-06-01
 Kept as close to verbatim as possible so this and the flight OD solve the
 same problem; only the import paths changed. Re-sync from upstream rather
 than editing the math here.
+
+One argus-localization addition, off by default: an optional Gaussian prior
+on the fixed gyro bias (gyro_bias_prior_mean / gyro_bias_prior_std), e.g.
+from an ADCS bias calibration. With None (default) the problem is upstream's.
 """
 from __future__ import annotations
 
@@ -591,6 +595,8 @@ def build_and_solve(
     warm_start:         dict | None = None,
     landmark_huber_M:   float      = 3.0,
     return_covariance_context: bool = False,
+    gyro_bias_prior_mean: np.ndarray | None = None,
+    gyro_bias_prior_std:  float | None = None,
 ) -> dict:
     """
     Build and solve the constrained fixed-bias batch OD problem.
@@ -710,6 +716,12 @@ def build_and_solve(
         cd_res_sym = drag_prior_residual(cd, cd_nominal, cd_std)
         obj += cd_res_sym ** 2
 
+    # — Gyro bias prior (argus-localization addition, off by default) —
+    bias_res_sym: ca.MX | None = None
+    if gyro_bias_prior_mean is not None:
+        bias_res_sym = (b - ca.DM(np.asarray(gyro_bias_prior_mean, dtype=float))) / gyro_bias_prior_std
+        obj += ca.dot(bias_res_sym, bias_res_sym)
+
     # — Angular dynamics (fixed bias) —
     for i in range(N_uma):
         if i not in gyro_at_state:
@@ -804,6 +816,7 @@ def build_and_solve(
     cost_residuals = (
         uma_res_syms
         + ([cd_res_sym] if cd_res_sym is not None else [])
+        + ([bias_res_sym] if bias_res_sym is not None else [])
         + [res for res in angular_res_syms if res is not None]
         + landmark_res_syms
     )
@@ -870,6 +883,8 @@ def build_and_solve_with_outlier_rejection(
     mahal_threshold:    float      = 5.0,
     max_iterations:     int        = 10,
     landmark_huber_M:   float      = 3.0,
+    gyro_bias_prior_mean: np.ndarray | None = None,
+    gyro_bias_prior_std:  float | None = None,
 ) -> dict:
     """
     Iterative batch OD with per-landmark Mahalanobis-distance outlier rejection.
@@ -931,6 +946,8 @@ def build_and_solve_with_outlier_rejection(
             warm_start                 = warm_start,
             landmark_huber_M           = landmark_huber_M,
             return_covariance_context  = compute_covariance,
+            gyro_bias_prior_mean       = gyro_bias_prior_mean,
+            gyro_bias_prior_std        = gyro_bias_prior_std,
         )
 
         # Preserve the cold-start init trajectory for final result reporting

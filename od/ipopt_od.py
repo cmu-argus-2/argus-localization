@@ -34,7 +34,8 @@ from od.residuals import IntegratorType
 
 
 def score_against_truth(results: dict, truth_csv: Path) -> dict:
-    """RMS/max position, velocity and attitude error of the estimate vs truth.csv."""
+    """RMS/max position, velocity and attitude error of the estimate vs
+    truth.csv, plus fixed-bias error vs the truth bias averaged over the pass."""
     truth = np.loadtxt(truth_csv, delimiter=",", skiprows=1)
     truth_t = truth[:, 0] / 1000.0 - J2000_EPOCH_UNIX_S
     idx = [int(np.argmin(np.abs(truth_t - t))) for t in results["state_timestamps"]]
@@ -52,6 +53,8 @@ def score_against_truth(results: dict, truth_csv: Path) -> dict:
         "max_position_error_km": float(pos_err_km.max()),
         "rms_velocity_error_ms": float(np.sqrt(np.mean(vel_err_ms**2))),
         "rms_attitude_error_deg": float(np.sqrt(np.mean(att_err_deg**2))),
+        "gyro_bias_error_rad_s": float(np.linalg.norm(
+            np.asarray(results["gyro_bias"]).ravel() - truth[:, 11:14].mean(axis=0))),
     }
 
 
@@ -71,7 +74,14 @@ def main() -> None:
     parser.add_argument("--huber-m", type=float, default=3.0)
     parser.add_argument("--max-iterations", type=int, default=10)
     parser.add_argument("--ipopt-print-level", type=int, default=5)
+    parser.add_argument("--bias-prior", type=lambda s: np.array([float(v) for v in s.split(",")]),
+                        default=None, metavar="BX,BY,BZ",
+                        help="Gyro bias prior mean [rad/s], e.g. from ADCS calibration (default: no prior)")
+    parser.add_argument("--bias-prior-std", type=float, default=None,
+                        help="Gyro bias prior 1-sigma [rad/s]; required with --bias-prior")
     args = parser.parse_args()
+    if (args.bias_prior is None) != (args.bias_prior_std is None):
+        parser.error("--bias-prior and --bias-prior-std go together")
 
     dataset_folder = Path(args.dataset_folder)
     run_unix_ms    = int(time.time() * 1000)
@@ -112,6 +122,8 @@ def main() -> None:
         mahal_threshold    = args.mahal_threshold,
         max_iterations     = args.max_iterations,
         landmark_huber_M   = args.huber_m,
+        gyro_bias_prior_mean = args.bias_prior,
+        gyro_bias_prior_std  = args.bias_prior_std,
     )
     run_time_ms = int((time.time() - t0) * 1000)
 
@@ -129,6 +141,7 @@ def main() -> None:
         "use_j2":                args.j2,
         "use_drag":              args.drag,
         "integrator":            integrator.value,
+        "gyro_bias_prior_std":   args.bias_prior_std,
         "inputs": {
             "num_landmark_rows":   int(len(landmark_measurements)),
             "num_landmark_groups": int(landmark_group_starts.sum()),
@@ -148,6 +161,7 @@ def main() -> None:
               f"(max {errors['max_position_error_km']:.3f} km)")
         print(f"RMS velocity error  : {errors['rms_velocity_error_ms']:.3f} m/s")
         print(f"RMS attitude error  : {errors['rms_attitude_error_deg']:.3f} deg")
+        print(f"Gyro bias error     : {errors['gyro_bias_error_rad_s']:.2e} rad/s")
 
     # ── Save ────────────────────────────────────────────────────────────────────
     save_results(results, results_dir, meta=meta)

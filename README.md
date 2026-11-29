@@ -53,9 +53,9 @@ Pure numpy, no model. Reference tiles are nadir (looking straight down), so thei
 - `LocalizationResult`: what the pipeline returns. `status` (`"fix"` or `"no_fix"`), `confidence`, `tie_points`, `matched_tile_id`, `query_footprint_latlon`, and a `debug` dict with per-candidate scores.
 - `PipelineConfig`: `top_k`, `min_inliers`, `query_size`, `max_ransac_iters`.
 
-### Where OD fits in (deliberately not built yet)
+### Where OD fits in
 
-`integration/batchopt_adapter.py::to_batchopt_measurements` is the **only** function meant to touch OD-specific formatting (field names, coordinate frame, covariance weighting). It is currently a stub that raises `NotImplementedError` on purpose: OD integration is a later phase (see spec section 8, and the phased plan below). Everything upstream of that one function is finished and stays fixed regardless of when or how OD integration happens; only that adapter changes.
+`integration/batchopt_adapter.py::to_batchopt_measurements` is still the only function meant to touch OD-specific formatting (field names, coordinate frame, covariance weighting). The OD solvers themselves live in `od/` (a CasADi + IPOPT port of FSW-Payload's `python_od`) and `integration/od_integration_test.py` (older position/velocity-only solvers). The flight OD is FSW-Payload's C++/Ceres batch optimizer, which is not run in this repo. For error numbers and ablations, see [OD error and ablations](#od-error-and-ablations) below.
 
 ## Repo layout
 
@@ -200,6 +200,86 @@ A companion analysis of which of these six regions have the most retrieval-frien
 ### EarthMatch reproduction (separate repo, sanity check only)
 
 The matcher here (`SiftLightGlueMatcher`) mirrors the algorithm from [EarthMatch](https://github.com/gmberton/EarthMatch) (SIFT + LightGlue + iterative RANSAC coregistration). Running EarthMatch's own released code and benchmark data (268 astronaut photo queries with precomputed top-10 retrieval candidates) reproduced its qualitative behavior (zero false positives surviving the iterative filter, i.e. `threshold=-1`) but landed about 8 points below its published headline number (81.1% located vs. 89.3% reported), with per-subset swings in both directions. The likely cause: `cv2.findHomography`'s RANSAC has its own internal, unseeded random state, so which borderline queries survive all iterations can vary run to run; this was not root-caused further since EarthMatch is an external reference, not code in this repo. Worth keeping in mind as a source of run-to-run variance in this repo's own matcher too, since it uses the same RANSAC call.
+
+## OD error and ablations
+
+These are reference numbers from ablations on the workstation (AMD Threadripper PRO 5975WX). Raw results are in `output/error_dataset/`, `output/od_results/<run>/<unix_ms>/od_result.json` and `output/od_sweep/summary.csv`, all gitignored, so this section is the record. All of it is simulation or rendered Landsat-8 imagery, not real Argus frames. Unless noted, the localization model is `faithful_lora_v2` and the orbit is 420 km circular at 51.6°.
+
+### Solvers
+
+| Solver | Where | Estimates | Status here |
+|---|---|---|---|
+| CasADi + IPOPT, exact Hessian, RK4 + J2 + drag, outlier rejection | `od/ipopt_od.py`, `od/optimizer.py` | pos, vel, attitude, fixed gyro bias, per-second states | Used for every number below |
+| scipy `least_squares` (LM) | `integration/od_integration_test.py::run_od_solve(solver="lm")` | pos, vel only (attitude given) | Implemented, no results recorded yet |
+| Trust-region Gauss-Newton with Clarabel QP/SOCP steps | `integration/od_integration_test.py::clarabel_trust_region_gn` | pos, vel only | Implemented, no results recorded yet |
+| Ceres (flight) | FSW-Payload `src/navigation/batch_optimization.cpp`, run by `Payload`'s OD thread | same state as IPOPT | Not run or timed here. No Jetson timing exists yet |
+
+**IPOPT runtime on the workstation** (88 model-in-the-loop runs, 121 states each, 30–1664 tie points): median 22.5 s, range 12–65 s. Runtime grows slowly with tie-point count (median 19 s below 700 points, 27 s at 1100–1700). The 30-frame, 88-state sim passes take 80–275 s, depending on how many outlier-rejection iterations run. Most of the time goes to building the CasADi problem and its Hessian, so these numbers say little about how fast Ceres runs in flight.
+
+### Per-tie-point error models (`output/error_dataset/`)
+
+Each model was fit on 1800 rendered frames: `log(error_km) = b0 + b1·num_inliers + b2·retrieval_similarity` (`scripts/fit_error_model.py`), plus an SVR on the same two features (`scripts/fit_error_model_svr.py`).
+
+| Model | Fix rate | Median / mean tie-point error | b0 | b1 (inliers) | b2 (similarity) | R² (linear) |
+|---|---|---|---|---|---|---|
+| faithful_lora_v2 | 50.9% | 3.55 / 8.00 km | 3.309 | −0.00105 | −2.586 | 0.032 |
+| faithful_dynamic_v2 | 49.9% | 3.49 / 8.16 km | 2.313 | −0.00143 | −1.024 | 0.016 |
+| nano_v2 | 30.7% | 4.04 / 8.14 km | 2.847 | −0.00017 | −1.864 | 0.008 |
+
+The SVR's 5-fold CV R² is −0.005 to 0.021. **Neither model predicts per-point error usefully.** Inlier count and retrieval similarity explain at most about 3% of the variance, so in practice a "per-point sigma" is a constant of about 3.5 km, or about 0.009 rad at 400 km. Convert with `sigma_rad = atan(error_km / range_km)`.
+
+### Sigma / noise-model ablation (`od/make_dataset.py --noise …`)
+
+Synthetic pass. Bearing noise is bootstrapped from the real faithful_lora_v2 error dataset (except `legacy`), and the noise mode sets the sigma given to the solver.
+
+| Mode | Noise drawn | Sigma given to OD | Median σ | 30 frames @ 30 s, 15 min: RMS pos / vel | 9 frames @ 15 s, 1 Hz gyro, 120 s: RMS pos / vel |
+|---|---|---|---|---|---|
+| `legacy` | Gaussian, 3 km @ 400 km | same constant | 0.0075 rad | 0.69 km / 1.9 m/s | 1.20 km / 17.8 m/s |
+| `svr` | empirical | SVR per point | 0.0090 rad | **0.77 km / 1.6 m/s** | 3.48 km / 39.3 m/s |
+| `regression` | empirical | linear model per point | 0.0104 rad | 0.88 km / 2.1 m/s | 3.56 km / 52.9 m/s |
+| `empirical` | empirical | constant (1.4826·median) | 0.0132 rad | 1.52 km / 4.5 m/s | 4.01 km / 78.9 m/s |
+| `tier` | empirical | 2-tier split at 200 inliers | 0.048 rad | 2.54 km / 9.2 m/s | 5.93 km / 80.0 m/s |
+
+How to read this:
+- `legacy` looks best on the short pass only because its noise is Gaussian and exactly matches its sigma. With real heavy-tailed noise, the short pass is 3–4× worse.
+- `svr` and `regression` win on the real-noise runs mostly because they put the sigma at the right scale (about 0.009–0.010 rad), which lets outlier rejection remove 300–380 bad points. That isn't per-point weighting, since R² ≈ 0.
+- `tier`'s sigma is far too loose, so almost nothing gets rejected (8–20 points) and it does worst.
+
+### Pass length and frame cadence (`svr`, 1 Hz gyro)
+
+| Pass | Frames | Tie points | RMS pos | RMS vel |
+|---|---|---|---|---|
+| 120 s, every 15 s | 9 | 1233 | 3.48 km | 39.3 m/s |
+| 120 s, every 5 s | 25 | 3425 | 2.21 km | 42.9 m/s |
+| 240 s, every 15 s | 17 | 2329 | 1.44 km | 18.5 m/s |
+| 480 s, every 15 s | 33 | 4521 | 1.50 km | 5.3 m/s |
+| 870 s, every 30 s | 30 | 4110 | 1.45 km | 3.8 m/s |
+
+Pass length matters more than frame count. Tripling the frames on a 120 s pass helps position somewhat but not velocity. Going to 240 s or more brings position to about 1.5 km, and velocity keeps improving with longer arcs.
+
+### Model in the loop: 16 Landsat-8 zones (`scripts/run_od_model_sweep.py`)
+
+The real model runs on rendered L8 frames (retrieve, SIFT+LightGlue, georeference), and the result goes into IPOPT. Each run is 9 frames every 15 s (120 s) at 420 km, across 3 pass geometries (ascending, descending, ascending offset 150 km east). Each pass is solved twice: with the SVR sigma, and with a constant 1 km sigma at range.
+
+- 237 of 432 frames got a fix (54.9%). Median tie-point error per pass is 0.85 km.
+- Passes with no fixes at all: 54T (all 3 geometries), 16T desc, and 17T asc.
+
+| Passes | n | Median RMS pos (SVR σ) | Median RMS pos (const 1 km σ) | Median RMS vel (SVR / const) |
+|---|---|---|---|---|
+| ≥ 5 frames fixed | 31 | 1.93 km (p90 2.8) | **1.61 km** (p90 2.4) | 29.0 / **18.0** m/s |
+| 1–4 frames fixed | 12 | 11.1 km | 9.0 km | 180 / 163 m/s |
+| All with ≥ 1 fix | 43 | 2.16 km | 1.81 km | 32.1 / 27.2 m/s |
+
+Per geometry, for passes with ≥ 5 fixes and constant σ: ascending 1.56 km, descending 1.90 km, offset 1.59 km.
+
+- **Constant σ beats the SVR σ in 29 of 43 paired passes.** This is consistent with the near-zero R² above: the SVR adds variance without adding information.
+- **Fewer than 5 fixed frames is not a usable OD.** Single-fix passes (16T, 18S desc, 33S desc) diverge to 300–1800 km. Any OD pipeline should gate on fix count.
+
+### Takeaways
+
+1. With ≥ 5 good fixes over about 2 minutes, expect roughly 1.5–2 km and 20–30 m/s. Longer arcs (≥ 4 min) bring this to about 1.5 km and single-digit m/s.
+2. Use a well-calibrated **constant** tie-point sigma. The per-point error models (linear, SVR, tier) don't predict error, and a sigma that is too loose (tier) disables outlier rejection.
+3. Still to do: record the LM and Clarabel ablations, compare Ceres against IPOPT on the same datasets, and time Ceres on the Jetson.
 
 ## Performance notes
 
