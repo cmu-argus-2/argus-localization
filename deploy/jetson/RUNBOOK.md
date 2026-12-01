@@ -221,13 +221,19 @@ Measured on the earlier setup above (PyTorch LightGlue); not yet re-measured on 
 - The main board switches the Jetson on about twice per orbit (capture, process, downlink) and buffers the data until a ground-station pass, so it never sits idle.
 - Not included: Jetson startup (not yet measured), converter losses, cold, depth-of-discharge limits.
 
-## What would make it faster, biggest likely win first
-1. **Higher power mode (MAXN SUPER, JetPack 6.2):** GPU 625 → 1,020 MHz. A LightGlue of the same size runs at 21.6 ms per pair on an Orin Nano in this mode (kornia/lightglue on Hugging Face). Needs a reflash, so it's a team decision.
-2. **Tracking mode:** after the first fix, use OD's predicted position, skip the retriever and match only the 1–3 tiles near it.
-3. **Photo SIFT (CPU) in parallel with the retriever (GPU):** up to ~50 ms.
-4. **SIFT on the GPU (CudaSift):** ~80 ms, but all tile features must be recomputed with it.
-5. **LightGlue's own early exit and point pruning:** off in the fixed-size TensorRT engine; hard to add.
-6. **XFeat + LighterGlue:** ~8 ms per pair, public weights, but poor beyond ~45° of rotation.
+## Researched, not tried (and why)
+
+Ideas looked at for more speed. LightGlue is ~34 ms per tile, so ~0.34 s of a no-fix photo. Ordered by likely gain.
+
+| Idea | Expected gain | Why not (yet) |
+|---|---|---|
+| **Higher power mode (MAXN SUPER, JetPack 6.2)** | GPU 625 → 1,020 MHz; a same-size LightGlue runs at 21.6 ms per pair on an Orin Nano in this mode (kornia/lightglue on Hugging Face) vs ~34 ms now: LightGlue ~1.5× faster, no code change | needs a reflash of the shared board and a higher power draw: a team decision |
+| **Tracking mode** | after the first fix, skip the retriever and match only the 1–3 tiles near OD's predicted position: est. ~0.15–0.2 s per photo | needs OD running on board to predict the position; planned with multi-pass OD |
+| **FastGlue** (a retrained, faster LightGlue) | ~15% faster matching (the paper's own number) | no released code or weights; trained for SuperPoint points while our tile features are SIFT. Retraining with Glue Factory (it has a SIFT config) needs ~870 GB of datasets and 2 × 24 GB GPUs for days on the shared workstation. Its no-retraining idea, fewer LightGlue layers, was tried and lost fixes (*Experiment log*) |
+| **XFeat + LighterGlue** | ~8 ms per pair, public weights | not robust to rotation, while photos arrive at any heading; every tile's features would have to be rebuilt and the accuracy rechecked: a full matcher swap |
+| **SIFT on the GPU (CudaSift)** | ~80 ms per photo | a different SIFT gives different descriptors, so all 7,602 tiles' features must be recomputed and the accuracy rechecked |
+| **LightGlue's own early exit and point pruning** | skips layers and points on easy pairs | needs variable-size inputs; the TensorRT engine is fixed-size, and going back to PyTorch loses more than it saves |
+| **Photo SIFT (CPU) in parallel with the retriever (GPU)** | up to ~50 ms | easy and safe, not done for lack of time |
 
 ## Experiment log
 
@@ -254,6 +260,13 @@ One change at a time against a same-day baseline, full-size model, on the 200 as
 | **Stop at first tile with ≥ 30 inliers** | 0.65 → 0.44 s mean | same fixes on both sets | 5 → 3.3 J | adopted |
 
 The workstation (RTX 4090) runs the flow in 0.22 s with stored features.
+
+**Other things tried that didn't work:**
+- **Nano retriever** (27M): v1 had been built from an old checkpoint (3% top-1); v2 reaches 34.5% top-1 vs 68.5% for the full-size model, so full-size is the flight candidate (*Retrieval only*).
+- **FP16 retriever:** 2× faster, but the fingerprints drift (cosine 0.877 vs FP32) and it retrieves wrong tiles (Known issue 4).
+- **Approximate Hessian in OD** (`hessian_approximation: limited-memory`): no convergence in 1,000 iterations (*OD runtime*).
+- **Real astronaut photo pairs for OD:** only 8 of 38 same-pass pairs fixed on both photos, and the photos are oblique, so OD was tested on rendered straight-down passes instead (*Real two-frame pairs*).
+- **Per-point error models for OD** (regression, SVR, tiered): explain at most ~3% of the variance in the workstation ablations; a constant sigma (0.002 rad here) works as well or better.
 
 ## What runs on the Jetson
 
@@ -412,4 +425,4 @@ python3 visualize_trace.py --trace walkthrough/pipeline_walkthrough/data --out w
 1. **OD as planned:** ~2 photos per pass, combined over several passes. Passes with fewer than 5 fixes don't give a usable OD on their own (README ablations).
 2. **Reject wrong fixes:** 3 of 108 astronaut-photo fixes are more than 50 km off; none on Argus-like frames.
 3. **Coordinate error for OD:** error models for OD weighting are in progress (`od/make_dataset.py` on master).
-4. **Speed, if needed:** see *What would make it faster*.
+4. **Speed, if needed:** see *Researched, not tried*.
