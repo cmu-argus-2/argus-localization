@@ -28,7 +28,7 @@ photo → resize 224 → retriever (TensorRT) → search 7,602 map tiles → top
 ```
 
 - **Retriever:** AstroLoc full-size, checkpoint `faithful_lora_v2` (DINOv2-base + SALAD, 106.5M parameters, 2,048-number fingerprint). It runs as a TensorRT FP32 engine.
-- **Database:** every 2021 zoom-9 map tile (7,602, whole Earth). Each tile is stored at 4 rotations.
+- **Database:** every 2021 zoom-9 map tile (7,602, land from 56° S to 60° N; nothing further north or south can fix). Each tile is stored at 4 rotations.
 - **Matcher:** the `argus-localization` repo's own `SiftLightGlueMatcher` and `Georeferencer`, unmodified.
 
 **Current setup and results**

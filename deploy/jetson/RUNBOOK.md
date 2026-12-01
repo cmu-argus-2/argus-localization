@@ -11,7 +11,7 @@ Running AstroLoc localization on the Jetson Orin Nano: photo → retriever → s
 | Part | What runs |
 |---|---|
 | **Retriever** | **AstroLoc full-size**, checkpoint `astroloc_train/checkpoints_faithful_lora_v2/final.pt`: DINOv2-base (LoRA-tuned) + SALAD + linear layer, **106.5M parameters**, 2,048-number fingerprint, 224 × 224 input. TensorRT FP32 engine `astroloc_full_fp32.trt` |
-| **Database** | all 7,602 zoom-9 tiles from 2021 (whole Earth), 4 rotations each; fingerprints 249 MB |
+| **Database** | all 7,602 zoom-9 tiles from 2021 (land from 56° S to 60° N; each tile 2.8° across, 800 px), 4 rotations each; fingerprints 249 MB |
 | **Search** | on the GPU, top 10 tiles |
 | **Matcher** | OpenCV SIFT (1,024 points at 512 px) + LightGlue (authors' SIFT weights) as a TensorRT FP16 engine `lightglue_sift_k1024_fp16.trt`; tile SIFT features precomputed and packed |
 | **Fix rule** | MAGSAC homography (3 px); stop at the first tile with ≥ 30 inliers |
@@ -27,6 +27,7 @@ Running AstroLoc localization on the Jetson Orin Nano: photo → retriever → s
 | Fixes > 50 km off | 3 | 0 |
 | Time / energy per photo | 0.45 s mean / ~3.3 J | 0.44 s mean / ~3.3 J |
 
+- **One day in orbit:** 67% of daylight land photos fixed (108 of 161), none wrong; best over deserts and dry land (85%), worst over forest and farmland and above 45° N (42%); a quarter of daylight photos are outside the map (see *One day in orbit*).
 - **OD:** the Jetson's real tie points into FSW-Payload's OD on a simulated pass give **1.40 km** orbit error (see *Localization → OD*).
 - **Cost:** ~7.6 W while localizing, 3.9 GB peak board memory (of 7.6 GB; measured on the earlier setup).
 - **Time:** a photo with a fix takes 0.2–0.4 s; one with no fix checks all 10 tiles (~0.65 s, the worst case). 3.3 s per photo originally; each step is in the *Experiment log*.
@@ -79,7 +80,7 @@ Running AstroLoc localization on the Jetson Orin Nano: photo → retriever → s
 | Tiles checked per frame | 10 | 5.1 |
 | Time / energy per photo | 0.64 s / ~5 J | **0.44 s mean (0.34 s median) / ~3.3 J** |
 
-- **Tie-point error is the real accuracy and what OD uses:** each tie point vs the true ground point of its pixel from the GeoTIFF geotransform (`grade_tie_points.py`). The footprint-centre error extrapolates the homography from the matched tile (~60 km) to the corners of the ~454 km frame, which inflates small errors.
+- **Tie-point error is the real accuracy and what OD uses:** each tie point vs the true ground point of its pixel from the GeoTIFF geotransform (`grade_tie_points.py`). The footprint-centre error extrapolates the homography from the matched tile (2.8°, ~250–310 km, 800 px) to the corners of the ~454 km frame, which inflates small errors.
 - Near-nadir frames like Argus's localize better than astronaut photos: 6.7 km vs 16 km by the same centre measure, and no fix more than 50 km off.
 - **Fixes depend on latitude/season:** southern zones (R, S; ~25–40° N) fix 12–13 of 13 in most zones; northern zones (T; ~40–48° N) fail often (16T 0, 17T 1, 32T 3, 54T 3, 10T 6, 33T 7 of 13). See Known issue 10.
 - Correct tile among the 10 checked: 77.9%. Each frame is larger than a tile, so only a few tiles overlap it well.
@@ -103,7 +104,7 @@ Pass: Libya (31.5° N, 13.5° E) north over Tunisia, Sicily, Sardinia/Corsica an
 | OD position error | **1.40 km median**, 2.9 km max, point sigma 0.002 rad (≈ 1.2 km, the measured tie-point error) |
 | OD velocity error | 12 m/s median |
 | Gyro bias | recovered to ~5% |
-| Same pass, sigma from the footprint-centre error (0.011 rad) | 2.13 km, 20 m/s |
+| Same pass, sigma from the footprint-centre error (0.011 rad ≈ 6.5 km) | 2.13 km, 20 m/s |
 
 - **Fix rate is 38% here vs 60% on the 208 frames because of where the pass goes:** the southern half (Libya–Sicily, 32S/33S) fixes most frames; northern Italy and the Alps (32T/33T) fix 1 of 12 (snow/winter GeoTIFFs, Known issue 10).
 - **Chain check:** with perfect localization, OD gives 0.15 km and 1.0 m/s. In simulation, a 25 min arc beats 10 min: over 10 min the velocity is weakly constrained.
@@ -111,14 +112,13 @@ Pass: Libya (31.5° N, 13.5° E) north over Tunisia, Sicily, Sardinia/Corsica an
 - **Simplifications:** Earth rotation is GMST only; body frame = camera frame, pointing at nadir (the plan; the real camera may end up partly sideways); focal length fixed at the config value (fx 3548; camera spec not final); no drag.
 - **Not yet tested:** the planned operation, ~2 photos per pass combined over several passes.
 
-**OD runtime** (real pass above: 790 tie points, 330 s arc; `od/time_od.py`, solve only)
+**OD runtime** (real pass above: 790 tie points, 330 s arc; `od/time_od.py`, solve only). This is the ground-side CasADi/IPOPT solver used for simulation and analysis, not the flight OD (FSW-Payload's C++ batch optimizer), so it says little about on-board time. Workstation ablations and error numbers: repo README, *OD error and ablations*.
 
 | | Time |
 |---|---|
 | Mac (Apple M4), CPU | **49 s** (48–51 s, 2 runs), same 1.40 km |
 | … building the problem (CasADi, Python) | ~20 s |
 | … IPOPT solve, 89 iterations | 29 s, of which 23 s is the exact Hessian |
-| Jetson | not yet measured (bundle ready: solver, inputs, ARM casadi 3.8.2 wheel) |
 
 - CasADi/IPOPT runs on the CPU only; there is no GPU path.
 - Approximate Hessian (`hessian_approximation: limited-memory`): no convergence in 1,000 iterations. Rejected.
@@ -127,6 +127,44 @@ Pass: Libya (31.5° N, 13.5° E) north over Tunisia, Sicily, Sardinia/Corsica an
 ### Real two-frame pairs (astronaut photos)
 
 38 real same-pass photo pairs (12–147 s apart, times from NASA's photo pages); both photos localized on 8 of 38. These photos are oblique, so the main plan uses Argus-like nadir frames instead. Details: `two_frame/README.md`.
+
+## One day in orbit (where localization works)
+
+Which regions give a fix: one simulated day of Argus orbits, with every daylight land photo run through the full flow.
+
+- **Orbit:** 600 km, sun-synchronous (97.8°), 15 orbits from 22 Sep 2026 00:00 UTC (equinox), day side descending at ~10:30 local time. A frame every 60 s (1,441); day side = Sun ≥ 10° above the horizon at the sub-satellite point (636).
+- **Photos:** `orbit/render_orbit.py` (Mac) ray-casts every pixel of a 1024 × 1024 nadir frame (2 × 2 supersampled, Argus focal length) to the WGS84 ellipsoid and colours it from the **2019 zoom-10 Sentinel-2 cloudless tiles** (EOX; contains modified Copernicus Sentinel data 2019; `/mnt/sdc1/astroloc/data/database/2019_10`, 3 GB, copied to the Mac): ~430 m/px, ~440 km across. Different year and zoom from the 2021 zoom-9 map. Ground with no tile is open sea, filled flat; frames under 20% land are not run (475).
+- **Run:** the 161 land frames, full flow on the workstation (GPU 1, PyTorch, same model and settings as the Jetson). The Jetson's SSH was down; it matched the workstation on 200 of 200 top tiles.
+
+| | Result |
+|---|---|
+| Land frames fixed | **108 of 161 (67%)** |
+| Wrong fixes | 0 (worst tie point 2.4 km) |
+| Tie-point error | 1.36 km median; an upper bound, since truth from the 4 corners assumes flat ground across 440 km |
+| Daylight photos outside the map (> 60° N, < 56° S) | 162 of 636 (25%): can never fix |
+| By latitude | 0–15° 79% · 15–30° 74% · 30–45° 85% · 45–60° 42% · > 60° 0% |
+| By terrain (from frame colour) | desert 85% · dry, mixed 80% · forest and farmland 58% |
+| Best / worst regions | Sahara 93%, South America 88%, Middle East 86% / Europe 50%, Russia–Central Asia 50%, North America 52% |
+
+- Fixes come from rivers, coasts, lakes and desert patterns; failures are uniform forest and farmland. Every fix had the correct tile in its top 10 and every miss did not, so failures are retrieval misses.
+- Above ~45° the zoom-9 tiles shrink (Mercator), so a frame covers several tiles at about half scale; many such frames have no tile with IoU ≥ 0.2, so judge them by tie-point error, not "correct tile".
+- Not tested: clouds (the imagery is cloud-free), snow, the poles (no map or imagery there).
+- Files: `orbit/runs/day1/` (`orbit_frames.json` every frame with location, land fraction, terrain, region; `match_results_orbit.json`; `report/orbit-day.pdf`, `report/world_fixes.jpg`).
+
+```bash
+# Mac (needs shapely): copy the 2019 zoom-10 tiles and the database tile list, then render
+rsync -a soham@172.24.58.65:/mnt/sdc1/astroloc/data/database/2019_10 orbit/data/
+scp soham@172.24.58.65:~/e2e_alps_full/db_tiles.json orbit/data/
+python orbit/render_orbit.py --out orbit/runs/day1                     # ~15 min
+# workstation, from ~/argus-localization (frames + queries.json in ~/orbit_day1, db_vecs.npy and db_tiles.json linked from e2e_alps_full)
+CUDA_VISIBLE_DEVICES=1 ~/venv-export/bin/python ~/orbit_day1/code/embed_queries.py --data ~/orbit_day1
+CUDA_VISIBLE_DEVICES=1 ~/venv-export/bin/python ~/orbit_day1/code/e2e_match.py --data ~/orbit_day1 \
+    --tiles-dir /mnt/sdc1/astroloc/data/database/2021_09 --top-k 10 --stop-inliers 30 --save-tie-points --out match_results_orbit.json
+# Mac: map, report, PDF
+python orbit/report_assets.py --run orbit/runs/day1 --out orbit/runs/day1/report
+python orbit/build_report.py --run orbit/runs/day1 && python orbit/build_pdf.py --run orbit/runs/day1
+```
+On the Jetson, the same folder runs with `D=<folder> ./run_match_full.sh orbit --top-k 10 --tile-pack ../tile_feats_pack --search-on-gpu --lightglue-trt ../lightglue_sift_k1024_fp16.trt --stop-inliers 30`.
 
 ## Where the time goes — ⚠️ EARLIER SETUP (0.73 s), NOT CURRENT
 
@@ -338,6 +376,9 @@ python3 visualize_trace.py --trace walkthrough/pipeline_walkthrough/data --out w
 | `od/render_pass.py` | workstation | renders a pass's frames from the Landsat GeoTIFFs as a test set |
 | `od/check_tie_points.py` | Mac | per-tie-point error of a rendered pass against the true poses |
 | `od/time_od.py` | Mac, Jetson | times only the OD solve on a run folder's input files and scores it against `truth.csv` |
+| `orbit/render_orbit.py` | Mac | one day of orbits → daylight land frames rendered from the 2019 zoom-10 tiles, as a test set (`orbit_frames.json` logs every frame) |
+| `orbit/embed_queries.py` | workstation | PyTorch fingerprints of a test set's photos (`ws_query_vecs.npy`) so `e2e_match.py` runs it on the workstation |
+| `orbit/report_assets.py`, `orbit/build_report.py`, `orbit/build_pdf.py` | Mac | world map of fixes, example frames, HTML report and 2-page PDF |
 | `compare_topk.py` | Jetson | compares runs side by side (`--ks` or `--tags`) |
 | `simulate_stop.py` | any | replays stop-rule thresholds on a `--log-tiles` result |
 | `profile_full.py` | Jetson | time, CPU, GPU, memory and disk cost of every step (run with `tegrastats` for power) |
@@ -364,10 +405,11 @@ python3 visualize_trace.py --trace walkthrough/pipeline_walkthrough/data --out w
 8. **LightGlue's `__init__.py` imports every extractor**, and one needs torchvision. The copy in `pydeps` imports only `LightGlue` and `SIFT`.
 9. **Square images.** The team uses square images, so the test frames (1024 × 1024) match the flight input; the Argus sensor is 4608 × 2592. A separate retrieval-only evaluation (`/mnt/sdc1/astroloc/reference_db/argus_geotiff_eval`) supports a centre square crop: R@1 71.1% against 55.0% squashing the whole frame.
 10. **Snow / winter imagery fails to match (paused, come back to later).** Northern GeoTIFF zones (~40–48° N) fix 0–7 of 13 frames against 12–13 in the south, because their Landsat mosaics include snow-covered and winter scenes while the database tiles look like summer. A real Argus photo over snow in winter would hit the same problem. Options: a winter database (the other years 2018–2020 may differ in season; unchecked), or reporting north and south separately. For now we go with the current database.
+11. **The map covers 56° S to 60° N only.** The 7,602 database tiles have centres from 55° S to 59° N, and the 2019/2021 zoom-9 and zoom-10 imagery stops there too. Photos further north or south can never fix: about a quarter of a sun-synchronous orbit's daylight photos. OD has to carry the orbit across those stretches.
 
 ## Next steps
 
-1. **OD as planned:** ~2 photos per pass, combined over several passes. Time OD on the Jetson (`od/time_od.py` + `tegrastats`).
+1. **OD as planned:** ~2 photos per pass, combined over several passes. Passes with fewer than 5 fixes don't give a usable OD on their own (README ablations).
 2. **Reject wrong fixes:** 3 of 108 astronaut-photo fixes are more than 50 km off; none on Argus-like frames.
 3. **Coordinate error for OD:** error models for OD weighting are in progress (`od/make_dataset.py` on master).
 4. **Speed, if needed:** see *What would make it faster*.
